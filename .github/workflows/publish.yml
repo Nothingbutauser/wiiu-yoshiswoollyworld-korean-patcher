@@ -1,0 +1,38 @@
+# 소스 저장소가 incoming/태그 브랜치에 올린 내용으로 릴리스를 만들거나 고친 뒤 브랜치를 지운다
+name: 릴리스 만들기
+on:
+  push:
+    branches: ['incoming/**']
+permissions:
+  contents: write
+concurrency:
+  group: ${{ github.ref }}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 릴리스 만들기 또는 고치기
+        run: |
+          cd incoming
+          TAG=$(jq -r .tagName release.json); NAME=$(jq -r '.name // ""' release.json); PRE=$(jq -r .isPrerelease release.json)
+          [ "$GITHUB_REF_NAME" = "incoming/$TAG" ]
+          jq -j '.body // ""' release.json > ../notes.md
+          shopt -s nullglob; FILES=(assets/*)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh api "repos/$GH_REPO/releases/tags/$TAG" -q '.assets[]|.name+"\t"+(.digest//"")' > ../have.tsv
+            for f in "${FILES[@]}"; do # 내용이 같은 파일은 다시 올리지 않는다
+              printf '%s\tsha256:%s\n' "$(basename "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" > ../one.tsv
+              grep -qxFf ../one.tsv ../have.tsv || gh release upload "$TAG" "$f" --clobber
+            done
+            cut -f1 ../have.tsv | while IFS= read -r n; do [ -e "assets/$n" ] || gh release delete-asset "$TAG" "$n" --yes; done
+            gh release edit "$TAG" --title "$NAME" --notes-file ../notes.md --prerelease="$PRE"
+          else
+            gh release create "$TAG" "${FILES[@]}" --target main --title "$NAME" --notes-file ../notes.md --prerelease="$PRE"
+          fi
+      - name: 전달용 브랜치 지우기
+        run: git push origin --delete "$GITHUB_REF_NAME"
